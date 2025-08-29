@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=640, initial-scale=1.0">
+    <title>Face Coords</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            background-color: #f0f0f0;
+        }
+        #video-container {
+            position: relative;
+            width: 640px;
+            height: 480px;
+            background-color: #333;
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1);
+        }
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1);
+        }
+        .controls {
+            margin-top: 20px;
+            display: flex;
+            gap: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            border: none;
+            border-radius: 5px;
+            color: white;
+            transition: background-color 0.3s;
+        }
+        #startButton {
+            background-color: #28a745;
+        }
+        #stopButton {
+            background-color: #dc3545;
+        }
+        button:hover {
+            opacity: 0.8;
+        }
+        #status-container {
+            margin-top: 20px;
+            padding: 15px;
+            border-radius: 10px;
+            background-color: #ffffff;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            width: 600px;
+            text-align: left;
+        }
+        .status-box {
+            margin-bottom: 10px;
+        }
+        .status-label {
+            font-weight: bold;
+        }
+        .status-text {
+            display: inline-block;
+            margin-left: 10px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Reconocimiento de Puntos Faciales</h1>
+    <div id="video-container">
+        <video id="videoElement" autoplay></video>
+        <canvas id="canvasElement"></canvas>
+    </div>
+    <div class="controls">
+        <button id="startButton">Encender Cámara</button>
+        <button id="stopButton">Apagar Cámara</button>
+    </div>
+    <div id="status-container">
+        <div class="status-box">
+            <span class="status-label">Coordenadas (X, Y):</span>
+            <span class="status-text" id="coords-display">--</span>
+        </div>
+        <div class="status-box">
+            <span class="status-label">Estado de Envío:</span>
+            <span class="status-text" id="send-status">No conectado</span>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils"></script>
+    <script>
+        const videoElement = document.getElementById('videoElement');
+        const canvasElement = document.getElementById('canvasElement');
+        const canvasCtx = canvasElement.getContext('2d');
+        const startButton = document.getElementById('startButton');
+        const stopButton = document.getElementById('stopButton');
+        const coordsDisplay = document.getElementById('coords-display');
+        const sendStatusDisplay = document.getElementById('send-status');
+
+        let ws = null;
+        // Cambia la IP por la de tu PC en la red local
+        const WS_SERVER_URL = 'ws://192.168.0.6:8080';
+
+        function initWebSocket() {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                return;
+            }
+            ws = new WebSocket(WS_SERVER_URL);
+
+            ws.onopen = () => {
+                console.log('WebSocket connection opened');
+                sendStatusDisplay.textContent = 'Enviando';
+            };
+
+            ws.onclose = () => {
+                console.log('WebSocket connection closed');
+                sendStatusDisplay.textContent = 'Desconectado';
+            };
+
+            ws.onerror = (error) => {
+                console.error('WebSocket error:', error);
+                sendStatusDisplay.textContent = 'Error de conexión';
+            };
+        }
+
+        const faceMesh = new FaceMesh({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+        }});
+
+        faceMesh.setOptions({
+            maxNumFaces: 1,
+            refineLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        faceMesh.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await faceMesh.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+
+        function onResults(results) {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            
+            if (results.multiFaceLandmarks) {
+                for (const landmarks of results.multiFaceLandmarks) {
+                    // Selecciona el punto de la punta de la nariz (Landmark 4)
+                    const noseTip = landmarks[4];
+                    
+                    // Normaliza las coordenadas a valores de 0 a 100
+                    const x = Math.floor(noseTip.x * 100);
+                    const y = Math.floor(noseTip.y * 100);
+
+                    // Dibuja un círculo en el punto de la nariz
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(noseTip.x * canvasElement.width, noseTip.y * canvasElement.height, 5, 0, 2 * Math.PI);
+                    canvasCtx.fillStyle = '#FF0000';
+                    canvasCtx.fill();
+
+                    // Actualiza el recuadro de coordenadas
+                    coordsDisplay.textContent = `(${x}, ${y})`;
+
+                    // Envía las coordenadas si la conexión WebSocket está abierta
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        const data = { x: x, y: y };
+                        ws.send(JSON.stringify(data));
+                    }
+                }
+            } else {
+                // Si no se detecta la cara, muestra valores por defecto
+                coordsDisplay.textContent = 'Sin detección';
+            }
+            canvasCtx.restore();
+        }
+
+        startButton.addEventListener('click', () => {
+            initWebSocket();
+            camera.start();
+        });
+
+        stopButton.addEventListener('click', () => {
+            camera.stop();
+            if (ws) {
+                ws.close();
+            }
+            coordsDisplay.textContent = '--';
+            sendStatusDisplay.textContent = 'No conectado';
+        });
+    </script>
+</body>
+</html>
